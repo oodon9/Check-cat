@@ -58,7 +58,7 @@ public class TimeTableActivity extends AppCompatActivity {
             }
             @Override
             public View getDropDownView(int position, View convertView, ViewGroup parent) {
-                TextView view = (TextView) super.getView(position, convertView, parent);
+                TextView view = (TextView) super.getDropDownView(position, convertView, parent);
                 view.setTextColor(Color.parseColor("#111111"));
                 view.setPadding(30, 30, 30, 30);
                 return view;
@@ -81,7 +81,7 @@ public class TimeTableActivity extends AppCompatActivity {
             }
             @Override
             public View getDropDownView(int position, View convertView, ViewGroup parent) {
-                TextView view = (TextView) super.getView(position, convertView, parent);
+                TextView view = (TextView) super.getDropDownView(position, convertView, parent);
                 view.setTextColor(Color.parseColor("#111111"));
                 view.setPadding(30, 30, 30, 30);
                 return view;
@@ -92,8 +92,8 @@ public class TimeTableActivity extends AppCompatActivity {
 
         btnAddCurrentLesson.setOnClickListener(v -> {
             String subject = etSubjectName.getText().toString().trim();
-            String day = spinnerDay.getSelectedItem().toString();
-            String time = spinnerTime.getSelectedItem().toString();
+            String day = spinnerDay.getSelectedItem().toString().trim();
+            String time = spinnerTime.getSelectedItem().toString().trim();
             String location = etLocation.getText().toString().trim();
 
             if (subject.isEmpty() || location.isEmpty()) {
@@ -101,22 +101,34 @@ public class TimeTableActivity extends AppCompatActivity {
                 return;
             }
 
-            tempLessons.add(new TimetableManager.Lesson(subject, day, time, location));
+            TimetableManager.Lesson candidate = new TimetableManager.Lesson(subject, day, time, location);
+
+            if (TimetableManager.hasConflict(tempLessons, candidate)) {
+                showOverlapDialog(day, time);
+                return;
+            }
+
+            tempLessons.add(candidate);
             updatePreviewList();
 
             etSubjectName.setText("");
             etLocation.setText("");
-            Toast.makeText(this, "목록에 추가되었습니다!", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "목록에 추가되었습니다! (총 " + tempLessons.size() + "개)", Toast.LENGTH_SHORT).show();
         });
 
-        // ✅ [최종 등록 완료] 버튼: 등록할 게 없어도(비어 있어도) 잘못 눌렀을 때 메인으로 안전하게 돌아갈 수 있음!
         btnConfirmTimetable.setOnClickListener(v -> {
-            if (!tempLessons.isEmpty()) {
-                for (TimetableManager.Lesson lesson : tempLessons) {
-                    TimetableManager.addLesson(this, lesson);
+            List<TimetableManager.Lesson> finalLessons = new ArrayList<>();
+            for (TimetableManager.Lesson lesson : tempLessons) {
+                if (!TimetableManager.hasConflict(finalLessons, lesson)) {
+                    finalLessons.add(lesson);
                 }
-                Toast.makeText(this, "모든 시간표가 성공적으로 등록되었어요!", Toast.LENGTH_SHORT).show();
+            }
+
+            if (!finalLessons.isEmpty()) {
+                TimetableManager.saveLessons(this, finalLessons);
+                Toast.makeText(this, "총 " + finalLessons.size() + "개 시간표가 등록되었어요!", Toast.LENGTH_SHORT).show();
             } else {
+                TimetableManager.saveLessons(this, new ArrayList<>());
                 Toast.makeText(this, "등록된 수업이 없어 메인 화면으로 돌아갑니다.", Toast.LENGTH_SHORT).show();
             }
 
@@ -126,6 +138,15 @@ public class TimeTableActivity extends AppCompatActivity {
             startActivity(intent);
             finish();
         });
+    }
+
+    private void showOverlapDialog(String day, String time) {
+        new AlertDialog.Builder(this)
+                .setTitle("수업 시간 중복 ⚠️")
+                .setMessage(day + " " + time + " 시간대에 이미 추가된 수업이 있어요!\n수업이 겹쳐서 등록할 수 없어요.")
+                .setPositiveButton("확인", null)
+                .setCancelable(true)
+                .show();
     }
 
     private void updatePreviewList() {

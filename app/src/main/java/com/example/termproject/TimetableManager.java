@@ -15,12 +15,11 @@ public class TimetableManager {
     private static final String PREF_NAME = "TimetablePrefsMulti";
     private static final String KEY_LESSON_LIST = "LESSON_LIST";
 
-    // 수업 정보를 담는 클래스
     public static class Lesson {
-        public String subject;  // 과목명
-        public String day;      // 요일 (예: "수요일")
-        public String time;     // 시간 (예: "09:00")
-        public String location; // 강의실
+        public String subject;
+        public String day;
+        public String time;
+        public String location;
 
         public Lesson(String subject, String day, String time, String location) {
             this.subject = subject;
@@ -30,7 +29,6 @@ public class TimetableManager {
         }
     }
 
-    // 1. 전체 시간표 목록 가져오기
     public static List<Lesson> getLessons(Context context) {
         List<Lesson> list = new ArrayList<>();
         SharedPreferences prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE);
@@ -41,12 +39,15 @@ public class TimetableManager {
                 JSONArray jsonArray = new JSONArray(jsonStr);
                 for (int i = 0; i < jsonArray.length(); i++) {
                     JSONObject obj = jsonArray.getJSONObject(i);
-                    list.add(new Lesson(
+                    Lesson lesson = new Lesson(
                             obj.getString("subject"),
                             obj.getString("day"),
                             obj.getString("time"),
                             obj.getString("location")
-                    ));
+                    );
+                    if (!hasConflict(list, lesson)) {
+                        list.add(lesson);
+                    }
                 }
             } catch (JSONException e) {
                 e.printStackTrace();
@@ -55,14 +56,30 @@ public class TimetableManager {
         return list;
     }
 
-    // 2. 새 시간표 추가하기
-    public static void addLesson(Context context, Lesson newLesson) {
-        List<Lesson> list = getLessons(context);
-        list.add(newLesson);
-        saveLessons(context, list);
+    public static boolean hasConflict(List<Lesson> list, Lesson candidate) {
+        if (list == null || candidate == null) return false;
+        String cDay = candidate.day != null ? candidate.day.trim() : "";
+        String cTime = candidate.time != null ? candidate.time.trim() : "";
+        for (Lesson existing : list) {
+            String eDay = existing.day != null ? existing.day.trim() : "";
+            String eTime = existing.time != null ? existing.time.trim() : "";
+            if (!cDay.isEmpty() && cDay.equals(eDay) && !cTime.isEmpty() && cTime.equals(eTime)) {
+                return true;
+            }
+        }
+        return false;
     }
 
-    // 3. 시간표 리스트 저장하기
+    public static boolean addLesson(Context context, Lesson newLesson) {
+        List<Lesson> list = getLessons(context);
+        if (hasConflict(list, newLesson)) {
+            return false;
+        }
+        list.add(newLesson);
+        saveLessons(context, list);
+        return true;
+    }
+
     public static void saveLessons(Context context, List<Lesson> list) {
         SharedPreferences prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE);
         JSONArray jsonArray = new JSONArray();
