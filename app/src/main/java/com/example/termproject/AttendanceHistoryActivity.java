@@ -27,6 +27,7 @@ public class AttendanceHistoryActivity extends AppCompatActivity {
 
     private static final String ATTENDANCE_PREFS = "CheckCatAttendancePrefs";
     private static final String KEY_ATTENDED_SET = "attended_lessons_";
+    private static final String KEY_LATE_SET = "late_lessons_";
 
     private static class SubjectStats {
         final String subject;
@@ -101,12 +102,16 @@ public class AttendanceHistoryActivity extends AppCompatActivity {
                     String dayLabel = getKoreanDayLabel(dayCal.get(Calendar.DAY_OF_WEEK));
 
                     if (lesson.day != null && lesson.day.trim().equals(dayLabel)) {
-                        boolean attended = isAttendedOnDate(attendancePrefs, dateKey, lessonKey);
+                        boolean attended = isLessonInSet(attendancePrefs, KEY_ATTENDED_SET + dateKey, lessonKey);
+                        boolean late = isLessonInSet(attendancePrefs, KEY_LATE_SET + dateKey, lessonKey);
+
                         if (attended) {
                             stats.presentCount++;
+                        } else if (late) {
+                            stats.lateCount++;
                         } else {
-                            Long deadlineMillis = computeDeadlineMillis(dayCal, lesson.time);
-                            if (deadlineMillis != null && nowMillis > deadlineMillis) {
+                            Long lateDeadlineMillis = computeLateDeadlineMillis(dayCal, lesson.time);
+                            if (lateDeadlineMillis != null && nowMillis > lateDeadlineMillis) {
                                 stats.absentCount++;
                             }
                         }
@@ -125,11 +130,13 @@ public class AttendanceHistoryActivity extends AppCompatActivity {
 
         Map<String, ?> allEntries = prefs.getAll();
         for (String key : allEntries.keySet()) {
-            if (key != null && key.startsWith(KEY_ATTENDED_SET)) {
+            if (key == null) continue;
+            if (key.startsWith(KEY_ATTENDED_SET)) {
                 String dateStr = key.substring(KEY_ATTENDED_SET.length());
-                if (!dateKeys.contains(dateStr)) {
-                    dateKeys.add(dateStr);
-                }
+                if (!dateKeys.contains(dateStr)) dateKeys.add(dateStr);
+            } else if (key.startsWith(KEY_LATE_SET)) {
+                String dateStr = key.substring(KEY_LATE_SET.length());
+                if (!dateKeys.contains(dateStr)) dateKeys.add(dateStr);
             }
         }
 
@@ -150,7 +157,7 @@ public class AttendanceHistoryActivity extends AppCompatActivity {
         }
     }
 
-    private Long computeDeadlineMillis(Calendar baseDay, String timeStr) {
+    private Long computeLateDeadlineMillis(Calendar baseDay, String timeStr) {
         if (timeStr == null || timeStr.trim().isEmpty()) return null;
         try {
             String startTimeOnly = timeStr.trim().split("\\s+")[0];
@@ -164,14 +171,15 @@ public class AttendanceHistoryActivity extends AppCompatActivity {
             cal.set(Calendar.SECOND, 0);
             cal.set(Calendar.MILLISECOND, 0);
 
-            return cal.getTimeInMillis() + (10L * 60L * 1000L);
+            // 수업 시작 20분 후 지각 마감(이후 결석)
+            return cal.getTimeInMillis() + (20L * 60L * 1000L);
         } catch (Exception e) {
             return null;
         }
     }
 
-    private boolean isAttendedOnDate(SharedPreferences prefs, String dateKey, String lessonKey) {
-        Set<String> set = prefs.getStringSet(KEY_ATTENDED_SET + dateKey, null);
+    private boolean isLessonInSet(SharedPreferences prefs, String fullKey, String lessonKey) {
+        Set<String> set = prefs.getStringSet(fullKey, null);
         return set != null && set.contains(lessonKey);
     }
 

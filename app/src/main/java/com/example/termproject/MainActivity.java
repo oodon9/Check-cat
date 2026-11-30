@@ -14,6 +14,7 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.cardview.widget.CardView;
 import androidx.core.app.ActivityCompat;
@@ -31,9 +32,11 @@ import java.util.Set;
 
 public class MainActivity extends AppCompatActivity {
 
-    private static final String PREFS_NAME = "CheckCatAttendancePrefs";
-    private static final String KEY_ATTENDED_SET = "attended_lessons_";
+    public static final String PREFS_NAME = "CheckCatAttendancePrefs";
+    public static final String KEY_ATTENDED_SET = "attended_lessons_";
+    public static final String KEY_LATE_SET = "late_lessons_";
     private static final String KEY_NOTIFIED_OPEN_SET = "notified_open_lessons_";
+    private static final String CAMPUSROCK_PACKAGE = "com.bnksystem.bnkscm";
 
     private TextView tvGreeting, tvStatusBadge, tvActiveTitle, tvActiveInfo, tvDate, tvTimerCount;
     private TextView tvPresentCount, tvLateCount, tvAbsentCount;
@@ -41,6 +44,13 @@ public class MainActivity extends AppCompatActivity {
     private LinearLayout layoutTodayListContainer;
     private CountDownTimer countDownTimer;
     private NotificationHelper notificationHelper;
+
+    private boolean waitingCampusRockResult = false;
+    private String pendingTodayKey = null;
+    private String pendingLessonKey = null;
+    private String pendingSubject = null;
+    private String pendingLessonTime = null;
+    private AlertDialog confirmDialog = null;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -65,14 +75,7 @@ public class MainActivity extends AppCompatActivity {
         notificationHelper = new NotificationHelper(this);
         checkNotificationPermission();
 
-        // 가입 화면에서 넘어온 이름이 있으면 내 정보 저장소에 초기 저장
-        String initialName = getIntent().getStringExtra("USER_NAME");
-        if (initialName != null && !initialName.trim().isEmpty()) {
-            SharedPreferences userPrefs = getSharedPreferences(ProfileActivity.USER_PREFS, MODE_PRIVATE);
-            if (!userPrefs.contains(ProfileActivity.KEY_USER_NAME)) {
-                userPrefs.edit().putString(ProfileActivity.KEY_USER_NAME, initialName.trim()).apply();
-            }
-        }
+        syncIncomingUserName(getIntent());
 
         btnNavTimetable.setOnClickListener(v -> {
             Intent intent = new Intent(MainActivity.this, TimeTableListActivity.class);
@@ -92,10 +95,85 @@ public class MainActivity extends AppCompatActivity {
     }
 
     @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        syncIncomingUserName(intent);
+        updateGreetingText();
+    }
+
+    @Override
     protected void onResume() {
         super.onResume();
         updateGreetingText();
         refreshMainScreen();
+
+        if (waitingCampusRockResult) {
+            waitingCampusRockResult = false;
+            showAttendanceConfirmDialog();
+        }
+    }
+
+    private void showAttendanceConfirmDialog() {
+        if (pendingTodayKey == null || pendingLessonKey == null || pendingSubject == null) {
+            return;
+        }
+        if (isFinishing() || isDestroyed()) {
+            return;
+        }
+        if (confirmDialog != null && confirmDialog.isShowing()) {
+            confirmDialog.dismiss();
+        }
+
+        String subjectName = pendingSubject;
+        String targetTodayKey = pendingTodayKey;
+        String targetLessonKey = pendingLessonKey;
+        String targetLessonTime = pendingLessonTime;
+
+        confirmDialog = new AlertDialog.Builder(this)
+                .setTitle("출석 확인 🐱")
+                .setMessage("[" + subjectName + "] 출석을 완료했나요?")
+                .setCancelable(false)
+                .setPositiveButton("네, 출석했어요!", (dialog, which) -> {
+                    Calendar now = Calendar.getInstance();
+                    long[] window = getAttendanceWindowMillis(now, targetLessonTime);
+                    boolean isLateNow = window != null && now.getTimeInMillis() > window[1];
+
+                    if (isLateNow) {
+                        markLessonLate(targetTodayKey, targetLessonKey);
+                        Toast.makeText(this, "[" + subjectName + "] 지각 출석이 완료되었어요! ⏰", Toast.LENGTH_SHORT).show();
+                    } else {
+                        markLessonAttended(targetTodayKey, targetLessonKey);
+                        Toast.makeText(this, "[" + subjectName + "] 출석이 완료되었어요! 🎉", Toast.LENGTH_SHORT).show();
+                    }
+
+                    clearPendingCheckIn();
+                    refreshMainScreen();
+                })
+                .setNegativeButton("아니오", (dialog, which) -> {
+                    clearPendingCheckIn();
+                    Toast.makeText(this, "출석 완료로 처리되지 않았어요. 다시 시도해 주세요!", Toast.LENGTH_SHORT).show();
+                    refreshMainScreen();
+                })
+                .create();
+
+        confirmDialog.show();
+    }
+
+    private void clearPendingCheckIn() {
+        pendingTodayKey = null;
+        pendingLessonKey = null;
+        pendingSubject = null;
+        pendingLessonTime = null;
+    }
+
+    private void syncIncomingUserName(Intent intent) {
+        if (intent == null) return;
+        String incomingName = intent.getStringExtra("USER_NAME");
+        if (incomingName != null && !incomingName.trim().isEmpty() && !incomingName.trim().equals("사용자")) {
+            SharedPreferences userPrefs = getSharedPreferences(ProfileActivity.USER_PREFS, MODE_PRIVATE);
+            userPrefs.edit().putString(ProfileActivity.KEY_USER_NAME, incomingName.trim()).apply();
+        }
     }
 
     private String getCurrentUserName() {
@@ -149,14 +227,12 @@ public class MainActivity extends AppCompatActivity {
             }
         }
 
-        // 수업 시작 시간 순으로 정렬
         todayLessons.sort(Comparator.comparingInt(l -> parseStartMinutes(l.time)));
 
         updateAttendanceSummary(todayKey, todayLessons, now);
         displayTodayLessons(todayKey, todayLessons);
         selectAndBindTargetLesson(todayKey, todayLessons, now);
 
-        // 등록된 시간표·알림 설정 기준으로 다가올 출석 알람 예약
         AttendanceAlarmScheduler.scheduleUpcomingAlarms(this);
     }
 
@@ -183,9 +259,9 @@ public class MainActivity extends AppCompatActivity {
             long[] window = getAttendanceWindowMillis(now, lesson.time);
             if (window == null) continue;
             long openMillis = window[0];
-            long deadlineMillis = window[1];
+            long lateDeadlineMillis = window[2];
 
-            if (nowMillis >= openMillis && nowMillis <= deadlineMillis) {
+            if (nowMillis >= openMillis && nowMillis <= lateDeadlineMillis) {
                 activeWindowLesson = lesson;
                 break;
             } else if (nowMillis < openMillis && nextUpcomingLesson == null) {
@@ -199,7 +275,6 @@ public class MainActivity extends AppCompatActivity {
         } else if (nextUpcomingLesson != null) {
             targetLesson = nextUpcomingLesson;
         } else {
-            // 오늘 수업이 모두 끝난 경우 마지막 수업 표시
             targetLesson = todayLessons.get(todayLessons.size() - 1);
         }
 
@@ -219,15 +294,23 @@ public class MainActivity extends AppCompatActivity {
         }
 
         long openTimeMillis = window[0];
-        long deadlineTimeMillis = window[1];
+        long presentDeadlineMillis = window[1];
+        long lateDeadlineMillis = window[2];
         long currentTimeMillis = now.getTimeInMillis();
         String lessonUniqueKey = buildLessonKey(lesson);
-        boolean alreadyAttended = isLessonAttended(todayKey, lessonUniqueKey);
 
-        if (alreadyAttended) {
+        if (isLessonAttended(todayKey, lessonUniqueKey)) {
             tvStatusBadge.setText("출석 완료 ✨");
             tvTimerCount.setText("완료");
             btnCheckIn.setText("출석 완료되었어요 ✅");
+            btnCheckIn.setEnabled(false);
+            return;
+        }
+
+        if (isLessonLate(todayKey, lessonUniqueKey)) {
+            tvStatusBadge.setText("지각 처리됨 ⏰");
+            tvTimerCount.setText("지각");
+            btnCheckIn.setText("지각 출석 완료되었어요 ⏰");
             btnCheckIn.setEnabled(false);
             return;
         }
@@ -238,8 +321,8 @@ public class MainActivity extends AppCompatActivity {
             btnCheckIn.setText("수업 10분 전부터 가능해요");
             btnCheckIn.setEnabled(false);
 
-        } else if (currentTimeMillis <= deadlineTimeMillis) {
-            long diffMillis = deadlineTimeMillis - currentTimeMillis;
+        } else if (currentTimeMillis <= presentDeadlineMillis) {
+            long diffMillis = presentDeadlineMillis - currentTimeMillis;
             tvStatusBadge.setText("출석 인정 시간 진행 중!");
 
             if (!hasNotifiedOpen(todayKey, lessonUniqueKey)) {
@@ -263,16 +346,38 @@ public class MainActivity extends AppCompatActivity {
 
                 @Override
                 public void onFinish() {
+                    refreshMainScreen();
+                }
+            }.start();
+
+            btnCheckIn.setOnClickListener(v -> handleCheckInClick(todayKey, lesson, lessonUniqueKey));
+
+        } else if (currentTimeMillis <= lateDeadlineMillis) {
+            long diffMillis = lateDeadlineMillis - currentTimeMillis;
+            tvStatusBadge.setText("지각 인정 시간 진행 중 ⏰");
+
+            countDownTimer = new CountDownTimer(diffMillis, 1000) {
+                @Override
+                public void onTick(long millisUntilFinished) {
+                    long minutes = (millisUntilFinished / 1000) / 60;
+                    long seconds = (millisUntilFinished / 1000) % 60;
+                    tvTimerCount.setText(String.format(Locale.KOREAN, "%02d:%02d", minutes, seconds));
+                    btnCheckIn.setText("지각 출석 체크하기");
+                    btnCheckIn.setEnabled(true);
+                }
+
+                @Override
+                public void onFinish() {
                     tvTimerCount.setText("00:00");
                     tvStatusBadge.setText("출석 인정 시간 종료");
                     btnCheckIn.setText("출석 마감됨");
                     btnCheckIn.setEnabled(false);
 
-                    if (!isLessonAttended(todayKey, lessonUniqueKey)) {
+                    if (!isLessonAttended(todayKey, lessonUniqueKey) && !isLessonLate(todayKey, lessonUniqueKey)) {
                         sendNotificationIfEnabled(
                                 1002,
                                 "출석 마감 🚨",
-                                lesson.subject + " 수업 출석 인정 시간이 종료되었습니다."
+                                lesson.subject + " 수업 출석·지각 인정 시간이 종료되었습니다."
                         );
                         refreshMainScreen();
                     }
@@ -290,20 +395,38 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void handleCheckInClick(String todayKey, TimetableManager.Lesson lesson, String lessonUniqueKey) {
-        markLessonAttended(todayKey, lessonUniqueKey);
-        if (countDownTimer != null) {
-            countDownTimer.cancel();
+        Intent launchIntent = getPackageManager().getLaunchIntentForPackage(CAMPUSROCK_PACKAGE);
+        if (launchIntent == null) {
+            waitingCampusRockResult = false;
+            clearPendingCheckIn();
+            Toast.makeText(this, "앱이 설치되어 있지 않아요. 먼저 설치해 주세요!", Toast.LENGTH_SHORT).show();
+            return;
         }
-        Toast.makeText(this, "[" + lesson.subject + "] 출석 처리되었어요! 🎉", Toast.LENGTH_SHORT).show();
-        refreshMainScreen();
 
+        pendingTodayKey = todayKey;
+        pendingLessonKey = lessonUniqueKey;
+        pendingSubject = lesson.subject;
+        pendingLessonTime = lesson.time;
+        waitingCampusRockResult = true;
+
+        launchCampusRockApp();
+    }
+
+    private void launchCampusRockApp() {
         try {
-            String packageName = "kr.ac.ulsan.campusrock";
-            Intent launchIntent = getPackageManager().getLaunchIntentForPackage(packageName);
+            Intent launchIntent = getPackageManager().getLaunchIntentForPackage(CAMPUSROCK_PACKAGE);
             if (launchIntent != null) {
+                launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                 startActivity(launchIntent);
+            } else {
+                waitingCampusRockResult = false;
+                clearPendingCheckIn();
+                Toast.makeText(this, "런처 인텐트를 찾지 못했어요: " + CAMPUSROCK_PACKAGE, Toast.LENGTH_SHORT).show();
             }
-        } catch (Exception ignored) {
+        } catch (Exception e) {
+            waitingCampusRockResult = false;
+            clearPendingCheckIn();
+            Toast.makeText(this, "앱 실행 오류: " + e.getMessage(), Toast.LENGTH_SHORT).show();
         }
     }
 
@@ -317,9 +440,11 @@ public class MainActivity extends AppCompatActivity {
             String key = buildLessonKey(lesson);
             if (isLessonAttended(todayKey, key)) {
                 presentCount++;
+            } else if (isLessonLate(todayKey, key)) {
+                lateCount++;
             } else {
                 long[] window = getAttendanceWindowMillis(now, lesson.time);
-                if (window != null && nowMillis > window[1]) {
+                if (window != null && nowMillis > window[2]) {
                     absentCount++;
                 }
             }
@@ -346,7 +471,9 @@ public class MainActivity extends AppCompatActivity {
         }
 
         for (TimetableManager.Lesson lesson : todayLessons) {
-            boolean attended = isLessonAttended(todayKey, buildLessonKey(lesson));
+            String key = buildLessonKey(lesson);
+            boolean attended = isLessonAttended(todayKey, key);
+            boolean late = isLessonLate(todayKey, key);
 
             CardView card = new CardView(this);
             LinearLayout.LayoutParams cardParams = new LinearLayout.LayoutParams(
@@ -356,7 +483,14 @@ public class MainActivity extends AppCompatActivity {
             cardParams.setMargins(0, 0, 0, 12);
             card.setLayoutParams(cardParams);
             card.setRadius(dpToPx(12));
-            card.setCardBackgroundColor(Color.parseColor(attended ? "#E6F0DF" : "#F3F6EF"));
+
+            if (attended) {
+                card.setCardBackgroundColor(Color.parseColor("#E6F0DF"));
+            } else if (late) {
+                card.setCardBackgroundColor(Color.parseColor("#FFF4E0"));
+            } else {
+                card.setCardBackgroundColor(Color.parseColor("#F3F6EF"));
+            }
             card.setCardElevation(0);
 
             LinearLayout itemLayout = new LinearLayout(this);
@@ -364,7 +498,13 @@ public class MainActivity extends AppCompatActivity {
             itemLayout.setPadding(dpToPx(14), dpToPx(14), dpToPx(14), dpToPx(14));
 
             TextView tvTitle = new TextView(this);
-            tvTitle.setText(attended ? lesson.subject + "  •  출석 완료 ✅" : lesson.subject);
+            if (attended) {
+                tvTitle.setText(lesson.subject + "  •  출석 완료 ✅");
+            } else if (late) {
+                tvTitle.setText(lesson.subject + "  •  지각 ⏰");
+            } else {
+                tvTitle.setText(lesson.subject);
+            }
             tvTitle.setTextSize(15);
             tvTitle.setTypeface(null, Typeface.BOLD);
             tvTitle.setTextColor(Color.parseColor("#28372E"));
@@ -383,6 +523,7 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
+    // [0]: 출석 시작(수업 10분 전), [1]: 정상 출석 마감(수업 10분 후), [2]: 지각 마감(수업 20분 후)
     private long[] getAttendanceWindowMillis(Calendar baseNow, String timeStr) {
         try {
             String startTimeOnly = timeStr.split(" ")[0];
@@ -397,8 +538,9 @@ public class MainActivity extends AppCompatActivity {
             classCalendar.set(Calendar.MILLISECOND, 0);
 
             long openMillis = classCalendar.getTimeInMillis() - (10L * 60L * 1000L);
-            long deadlineMillis = classCalendar.getTimeInMillis() + (10L * 60L * 1000L);
-            return new long[]{openMillis, deadlineMillis};
+            long presentDeadlineMillis = classCalendar.getTimeInMillis() + (10L * 60L * 1000L);
+            long lateDeadlineMillis = classCalendar.getTimeInMillis() + (20L * 60L * 1000L);
+            return new long[]{openMillis, presentDeadlineMillis, lateDeadlineMillis};
         } catch (Exception e) {
             return null;
         }
@@ -434,6 +576,20 @@ public class MainActivity extends AppCompatActivity {
         prefs.edit().putStringSet(KEY_ATTENDED_SET + todayKey, updated).apply();
     }
 
+    private boolean isLessonLate(String todayKey, String lessonKey) {
+        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+        Set<String> set = prefs.getStringSet(KEY_LATE_SET + todayKey, null);
+        return set != null && set.contains(lessonKey);
+    }
+
+    private void markLessonLate(String todayKey, String lessonKey) {
+        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+        Set<String> existing = prefs.getStringSet(KEY_LATE_SET + todayKey, null);
+        Set<String> updated = existing != null ? new HashSet<>(existing) : new HashSet<>();
+        updated.add(lessonKey);
+        prefs.edit().putStringSet(KEY_LATE_SET + todayKey, updated).apply();
+    }
+
     private boolean hasNotifiedOpen(String todayKey, String lessonKey) {
         SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
         Set<String> set = prefs.getStringSet(KEY_NOTIFIED_OPEN_SET + todayKey, null);
@@ -465,6 +621,9 @@ public class MainActivity extends AppCompatActivity {
     @Override
     protected void onDestroy() {
         super.onDestroy();
+        if (confirmDialog != null && confirmDialog.isShowing()) {
+            confirmDialog.dismiss();
+        }
         if (countDownTimer != null) {
             countDownTimer.cancel();
         }
